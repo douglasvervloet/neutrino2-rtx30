@@ -3,7 +3,7 @@
 
 --target ampere builds the same tensor-core kernels for the RTX 30 series (sm_86).
 --target blackwell builds native RTX 50-series kernels with CUDA 12.9 or later.
---zig <path> compiles the host code on Windows with Zig instead of Visual Studio.
+--zig <path> compiles the host code with Zig, for Windows or Linux (--os) from either system.
 --target polaris compiles the same device sources to native HIP code objects.
 --fast-embed uses self-contained assembly strings to speed Linux x86-64 builds.
 The default CUDA build:
@@ -345,11 +345,15 @@ def host_defines(flag):
     return [f"{flag}N2_BLACKWELL=1", f"{flag}N2_TARGET_SM={sm}"] if sm else []
 
 
-def compile_cpp_zig(zig: str, out_exe: pathlib.Path, src_cpp: pathlib.Path, rebuild_kernels_obj: bool = True):
+def compile_cpp_zig(zig: str, out_exe: pathlib.Path, src_cpp: pathlib.Path, system: str, rebuild_kernels_obj: bool = True):
     t0 = time.perf_counter()
-    base = [zig, "c++", "-target", "x86_64-windows-gnu", "-mcpu=x86_64_v3", "-std=c++20", "-O2", "-fno-sanitize=undefined",
+    triple, libs = {
+        "windows": ("x86_64-windows-gnu", ["-lws2_32", "-lwinhttp", "-ladvapi32", "-lbcrypt", "-lshell32"]),
+        "linux": ("x86_64-linux-gnu.2.35", ["-ldl", "-lpthread"]),
+    }[system]
+    base = [zig, "c++", "-target", triple, "-mcpu=x86_64_v3", "-std=c++20", "-O2", "-fno-sanitize=undefined",
             f"-I{ROOT / 'src'}", f"-I{BUILD_DIR}", "-Wno-everything", *host_defines("-D")]
-    kobj = BUILD_DIR / "embedded_kernels_zig.o"
+    kobj = BUILD_DIR / f"embedded_kernels_zig_{system}.o"
     if rebuild_kernels_obj or not kobj.exists():
         header = (BUILD_DIR / "embedded_kernels.h").read_text(encoding="utf-8")
         code = '#include "embedded_kernels.h"\n'
@@ -361,8 +365,8 @@ def compile_cpp_zig(zig: str, out_exe: pathlib.Path, src_cpp: pathlib.Path, rebu
         with staged(kobj) as tmp:
             subprocess.run([*base, f"--embed-dir={BUILD_DIR}", "-c", str(kcpp), "-o", str(tmp)], check=True)
     with staged(out_exe) as tmp:
-        subprocess.run([*base, str(src_cpp), str(kobj), "-o", str(tmp), "-lws2_32", "-lwinhttp", "-ladvapi32", "-lbcrypt", "-lshell32"], check=True)
-    print(f"[build] Zig -> {out_exe} ({out_exe.stat().st_size:,} bytes) in {time.perf_counter()-t0:.2f}s")
+        subprocess.run([*base, str(src_cpp), str(kobj), "-o", str(tmp), *libs], check=True)
+    print(f"[build] Zig ({system}) -> {out_exe} ({out_exe.stat().st_size:,} bytes) in {time.perf_counter()-t0:.2f}s")
 
 
 def run_msvc(vcvars: str, command: str, tmp: pathlib.Path):
@@ -412,15 +416,16 @@ def main():
     ap.add_argument("--fast-embed", action="store_true",
                     help="speed host compilation with self-contained Linux x86-64 assembly; no effect with --cpp-only")
     ap.add_argument("--maxreg", type=int, help="Register limit per thread (default 64 on Pascal, compiler choice on Ampere and Blackwell)")
-    ap.add_argument("--zig", help="Windows: path of zig.exe, used instead of Visual Studio")
+    ap.add_argument("--zig", help="path of zig, used instead of Visual Studio or g++")
+    ap.add_argument("--os", choices=("windows", "linux"), default="windows" if IS_WIN else "linux", help="system to build for, with --zig")
     ap.add_argument("--src", default="src/main.cpp")
     ap.add_argument("--out")
     args = ap.parse_args()
 
     if args.fast_embed and not args.cpp_only and (sys.platform != "linux" or platform.machine() != "x86_64"):
         ap.error("--fast-embed requires Linux x86-64")
-    if args.zig and not IS_WIN:
-        ap.error("--zig is for Windows")
+    if args.os != ("windows" if IS_WIN else "linux") and not args.zig:
+        ap.error("building for the other system requires --zig")
     rocm = None
     sm = SM.get(args.target, 61)
     if args.maxreg is None:
@@ -437,7 +442,7 @@ def main():
             ap.error("run tools/fetch_polaris.sh or set ROCM_PATH to a gfx803-compatible HIP installation")
     BUILD_DIR.mkdir(parents=True, exist_ok=True)
     with build_lock(BUILD_DIR):
-        out = ROOT / args.out if args.out else BUILD_DIR / ("neutrino2.exe" if IS_WIN else "neutrino2")
+        out = ROOT / args.out if args.out else BUILD_DIR / ("neutrino2.exe" if args.os == "windows" else "neutrino2")
         signature = kernel_signature(args.target)
         header, impl = BUILD_DIR / "embedded_kernels.h", BUILD_DIR / "embedded_kernels.cpp"
         if args.cpp_only:
@@ -459,7 +464,7 @@ def main():
                         if data is not None:
                             (BUILD_DIR / f"g_{name}_{suffix}.bin").write_bytes(data)
         if args.zig and not args.kernels_only:
-            compile_cpp_zig(args.zig, out, ROOT / args.src, rebuild_kernels_obj=not args.cpp_only)
+            compile_cpp_zig(args.zig, out, ROOT / args.src, args.os, rebuild_kernels_obj=not args.cpp_only)
         elif not args.kernels_only:
             compile_cpp(out, ROOT / args.src, rebuild_kernels_obj=not args.cpp_only, rocm=rocm)
 
