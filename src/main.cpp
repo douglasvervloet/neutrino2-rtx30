@@ -70,7 +70,7 @@ static int int_arg(const std::string& option, const char* text) {
 static void print_banner() {
     printf("================================================================\n");
     printf("  Neutrino-2 %s Edition v%s (%s)\n", n2_launch::Edition, APP_VERSION,
-           BLACKWELL ? "RTX 50 series, sm_120" : POLARIS ? "Radeon RX 580 2048SP, gfx803" : "GTX 1060 6GB Mobile Optimized");
+           AMPERE ? "RTX 30 series, sm_86" : BLACKWELL ? "RTX 50 series, sm_120" : POLARIS ? "Radeon RX 580 2048SP, gfx803" : "GTX 1060 6GB Mobile Optimized");
     printf("  Powered by Neutrino, Fermion Research\n");
     printf("================================================================\n");
 }
@@ -92,7 +92,7 @@ static void print_help() {
         "  --kv <fp16|q8|q8q4|q4> KV cache precision (default: q8)\n"
         "                         q8q4 = q8 for the sliding-window layers, q4 for the global ones: long\n"
         "                         contexts at nearly q4 size, with far less drift\n"
-#ifdef N2_BLACKWELL
+#if defined(N2_BLACKWELL) && N2_TARGET_SM == 120
         "  --ctx <N>              Per-slot context length (default: 131072 for one or two slots,\n"
         "                         65536 for three or four, 32768 for five to eight)\n"
 #elif defined(N2_POLARIS)
@@ -104,10 +104,12 @@ static void print_help() {
         "                         (default: as many as fit; 0 = all). Shorter contexts run at full speed.\n"
         "  --draft <path>         Speculative decoding with Neutrino-2-Draft (neutrino-2-draft-mac-v4.weights).\n"
         "                         Same output, faster; takes ~200 MiB of VRAM\n"
+        "  --copy-draft           Speculative decoding without the drafter: proposes text the conversation already contains.\n"
+        "                         Needs almost no VRAM. Helps with code, quotes and edits. --draft includes it\n"
         "  --vision <path>        Read pictures, with the encoder of Inkling-2-Mini (tools/fetch_vision.py gets it).\n"
         "                         It takes no VRAM: its weights are copied from the file when a picture arrives\n"
         "  --image-tokens <N>     Scale pictures down to this many tokens of 40 x 40 pixels (default: 1024)\n"
-#if defined(N2_BLACKWELL) || defined(N2_POLARIS)
+#if (defined(N2_BLACKWELL) && N2_TARGET_SM == 120) || defined(N2_POLARIS)
         "  --prefill-chunk <N>    Prompt tokens processed per pass, 1-1024 (default: 1024, less if VRAM is tight)\n"
 #else
         "  --prefill-chunk <N>    Prompt tokens processed per pass, 1-1024 (default: 512, less if VRAM is tight,\n"
@@ -336,11 +338,12 @@ int main(int argc, char** argv) {
         std::string bench_text;
         std::string weights_path, tok_path, single_prompt, encode_text;
         std::string kv_str = "q8", draft_path, vision_path;
+        bool copy_draft = false;
         int image_tokens = 1024;
         int int8_passes = 0;
         std::string effort = "medium";
         int ctx = 0;
-        int prefill_chunk = BLACKWELL || POLARIS ? 1024 : 512, max_chunk = Neutrino2Engine::MAX_CHUNK, kv_vram_rows = -1;
+        int prefill_chunk = (BLACKWELL && !AMPERE) || POLARIS ? 1024 : 512, max_chunk = Neutrino2Engine::MAX_CHUNK, kv_vram_rows = -1;
         uint64_t vram_cap_mib = 0;
         int dev_idx = 0;
         int port = 8080;
@@ -377,6 +380,7 @@ int main(int argc, char** argv) {
             else if (a == "--tokenizer" && i + 1 < argc) tok_path = argv[++i];
             else if (a == "--kv" && i + 1 < argc) kv_str = argv[++i];
             else if (a == "--draft" && i + 1 < argc) draft_path = argv[++i];
+            else if (a == "--copy-draft") copy_draft = true;
             else if (a == "--vision" && i + 1 < argc) vision_path = argv[++i];
             else if (a == "--image-tokens" && i + 1 < argc) image_tokens = int_arg(a, argv[++i]);
             else if (a == "--ctx" && i + 1 < argc) ctx = int_arg(a, argv[++i]);
@@ -502,7 +506,7 @@ int main(int argc, char** argv) {
         KvMode kv = KV_Q8;
         if (!parse_kv_mode(kv_str, kv)) throw std::runtime_error("unknown --kv '" + kv_str + "' (use fp16, q8, q8q4 or q4)");
         if (ctx <= 0) {
-            if (BLACKWELL) ctx = slots <= 2 ? 131072 : slots <= 4 ? 65536 : 32768;
+            if (BLACKWELL && !AMPERE) ctx = slots <= 2 ? 131072 : slots <= 4 ? 65536 : 32768;
             else if (POLARIS && slots > 1) ctx = kv == KV_FP16 ? 4096 : kv == KV_Q8 ? 8192 : 16384;
             else if (POLARIS) ctx = kv == KV_FP16 ? 65536 : 131072;
             else ctx = (kv == KV_Q4 || kv == KV_Q8Q4) ? 32768 : (kv == KV_Q8 ? 16384 : 4096);
@@ -544,7 +548,7 @@ int main(int argc, char** argv) {
             if (!draft_path.empty()) {
                 if (&session == &eng) session.load_drafter(draft_path);
                 else session.attach_drafter(eng.draft);
-            }
+            } else if (copy_draft) session.enable_copy_draft();
             if (!vision_path.empty()) session.load_vision(vision_path, image_tokens);
             // Prefer the requested model, context and scratch to checkpoints.
             // Reserve the same number of snapshots for every slot, or use

@@ -6,6 +6,7 @@ This guide takes you from a source checkout to a checked reply, a repeatable ben
 | --- | --- | --- | --- | --- |
 | [GTX 1060 Mobile, 6 GiB](#gtx-1060-mobile-on-linux) | Linux | `pascal` | `build/neutrino2` | `build/models` |
 | [RX 580 2048SP, 8 GiB](#rx-580-2048sp-on-linux) | Linux | `polaris` | `build/polaris/neutrino2` | `build/polaris/models` |
+| [RTX 3060 Laptop, 6 GiB](README.md#quick-start-windows-rtx-30) | Windows | `ampere` | `build\ampere\neutrino2.exe` | `build\ampere\models` |
 | [RTX 5070 Ti, 16 GiB](#rtx-5070-ti-on-windows) | Windows | `blackwell` | `build\blackwell\neutrino2.exe` | `build\blackwell\models` |
 
 ## Model files

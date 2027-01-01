@@ -285,6 +285,7 @@ struct Neutrino2Engine {
     DraftHead draft;
     CopyDraft copy_draft;
     bool draft_on = false;
+    bool spec_on = false;                                  // can verify proposed tokens: with the drafter, or with copies alone
     struct SpecCommitDesc {
         CUdeviceptr k_stage, v_stage, k_stage_sc, v_stage_sc;
         CUdeviceptr k_cache, v_cache, k_cache_sc, v_cache_sc;
@@ -898,10 +899,26 @@ struct Neutrino2Engine {
         add_drafter([&] { draft.attach(gpu, owner, chunk_cap, C.shared); });
     }
 
+    // Speculate with copies of earlier text only, without the drafter. Call after init().
+    void enable_copy_draft() {
+        init_speculation();
+        printf("[engine] Copy drafting ready, VRAM allocated=%.1f MiB\n", gpu.vram_allocated / 1048576.0);
+    }
+
+    // Is there text in the conversation to propose after cur?
+    bool can_copy(uint32_t cur, int max_k) { return spec_on && max_k > 0 && !copy_draft.suggest(kv_tokens, cur, max_k).empty(); }
+
     template <class Load> void add_drafter(Load load) {
         if (chunk_cap < SMALL_T) throw std::runtime_error("the drafter needs --prefill-chunk 8 or more");
         const uint64_t before = gpu.vram_allocated;
         load();
+        draft_on = true;
+        init_speculation();
+        printf("[engine] Drafter ready: %.1f MiB, VRAM allocated=%.1f MiB\n", (gpu.vram_allocated - before) / 1048576.0, gpu.vram_allocated / 1048576.0);
+    }
+
+    void init_speculation() {
+        if (chunk_cap < SMALL_T) throw std::runtime_error("speculative decoding needs --prefill-chunk 8 or more");
         // Checking drafts takes 17 MiB: usually the end of the chunk buffers, which small chunks leave alone.
         const bool fits = chunk_bytes_total - C.small_end >= spec_bytes();
         CUdeviceptr at = fits ? C.start + ((C.small_end + 255) & ~(size_t)255) : gpu.alloc(spec_bytes(), "spec");
@@ -930,9 +947,8 @@ struct Neutrino2Engine {
         spec_buf.descs = gpu.alloc(NUM_PASSES * sizeof(SpecCommitDesc), "s_descs");
         gpu.cu.check(gpu.cu.cuMemcpyHtoD_v2(spec_buf.descs, hd.data(), NUM_PASSES * sizeof(SpecCommitDesc)), "spec descs HtoD");
         gpu.cu.check(gpu.cu.cuStreamSynchronize(nullptr), "spec descs");      // like the weights: this session's stream does not wait for the copy
-        draft_on = true;
+        spec_on = true;
         reset_cache();
-        printf("[engine] Drafter ready: %.1f MiB, VRAM allocated=%.1f MiB\n", (gpu.vram_allocated - before) / 1048576.0, gpu.vram_allocated / 1048576.0);
     }
 
     // Load the picture encoder. Call after init(). It needs no VRAM of its own.
@@ -1007,16 +1023,16 @@ struct Neutrino2Engine {
                 if (pos + n > max_seq) seek(max_seq - n);
                 forward_chunk(toks.data(), n, true);
             }
-            if (draft_on && pos + SMALL_T <= max_seq) {
+            if (spec_on && pos + SMALL_T <= max_seq) {
                 std::vector<uint32_t> out;
-                // 2000 is not in the text yet: nothing to copy, so the drafter runs.
+                // 2000 is not in the text yet: nothing to copy, so the drafter runs, if there is one.
                 speculate(2000, SMALL_T - 1, 0.0f, [&](int) { return read_head(nullptr); }, out);
             }
         }
         // Verify every number of drafted tokens once. A graph needs all K/V rows in VRAM, so start each width from
         // row zero, even if the preceding pass ran beyond the resident rows. Multi-token FP16 verification,
         // --no-graph and widths that do not fit into those rows launch the same kernels directly.
-        if (draft_on) for (int n = use_single_token(0) ? 1 : 2; n <= std::min(SMALL_T, max_seq); ++n) {
+        if (spec_on) for (int n = use_single_token(0) ? 1 : 2; n <= std::min(SMALL_T, max_seq); ++n) {
             seek(0);
             verify(toks.data(), n, [&](int) { return read_head(nullptr); });
         }
@@ -1040,7 +1056,7 @@ struct Neutrino2Engine {
         // With no proposal, the current token always commits. Keep the
         // drafter's four taps but skip speculative staging and rollback.
         if (n == 1 && use_single_token(pos) && tokens[0] < image::FIRST_ID) {
-            forward_1tok(tokens[0], true, nullptr, false, true);
+            forward_1tok(tokens[0], true, nullptr, false, draft_on);
             spec_accepted = 1;
             spec_next = pick(0);
             return;
@@ -1070,7 +1086,7 @@ struct Neutrino2Engine {
             if (t == stop_tok || t >= image::FIRST_ID) break;       // the model does not write pictures
             toks[T++] = t; spec_stats.copied++;
         }
-        for (int k = 0; k < max_k && pos > 0 && T == k + 1; ++k) {
+        for (int k = 0; draft_on && k < max_k && pos > 0 && T == k + 1; ++k) {
             W.embeddings->lookup_normed(toks[k], draft.h_emb, 1e-6f);
             const DraftHead::Out o = draft.step(k, pos - 1, W.head_sg, W.head_Q, W.head_inv_perm, head, use_cuda_graphs && !prof);
             spec_stats.drafted++;
@@ -1789,7 +1805,7 @@ struct Neutrino2Engine {
         }
         // Whose final hidden state does anyone read? The last token's for the head, and for the drafter those it can still see from `until` on.
         // For the others the last pass only has to leave its K/V. Its two short convs look back 3 tokens each, and so do the states they leave.
-        const int first_tap = !draft_on ? T : small ? 0 : draft.first_needed(pos_base, T, until);
+        const int first_tap = !draft_on && !spec ? T : small ? 0 : draft.first_needed(pos_base, T, until);
         const int first_out = rows ? 0 : std::min(first_tap, compute_head ? T - 1 : T);
         const int first_state = snapshot.rows ? std::min(snapshot.rows, first_out) : first_out;
         const int last_e = small ? 0 : std::max(0, first_state - 3), last_q = std::max(0, last_e - 3);    // the last pass' first token in the experts, and in the attention
@@ -2211,7 +2227,7 @@ struct Neutrino2Engine {
         if (rows) *rows = { tap(3), C.x_rot, T };
 
         auto finish = [&](int n) {      // the first n tokens are final
-            for (int o = 0; o < n && first_tap < n; o += chunk_cap)     // the drafter's buffers have room for chunk_cap tokens
+            for (int o = 0; draft_on && o < n && first_tap < n; o += chunk_cap)     // the drafter's buffers have room for chunk_cap tokens
                 draft.commit(at(C.taps, o, H), C.cap, std::min(chunk_cap, n - o), pos_base + o, std::max(until, pos_base + n));
             pos += n;
             kv_tokens.insert(kv_tokens.end(), toks, toks + n);
@@ -2300,7 +2316,7 @@ struct TokenDecoder {
         if (replay) return replay_next();
         if (ahead_i < ahead.size()) return ahead[ahead_i++];
         remember(cur);
-        if (!eng.draft_on) {
+        if (!eng.draft_on && !eng.can_copy(cur, std::min(max_draft, budget - 1))) {
             return pick(eng.forward_1tok(cur, true, host_logits(), !gpu_sampling()));
         }
         uint32_t last = cur;

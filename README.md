@@ -1,4 +1,51 @@
-# Neutrino-2 Pascal (`sm_61`) — Standalone CUDA Engine for GTX 1060 6GB Mobile
+# Neutrino-2 for RTX 30 cards with 6 GB
+
+A fork of [neutrino2-pascal](https://github.com/jan-bures/neutrino2-pascal) by Jan Bures, based on [Michionlion's branch](https://github.com/Michionlion/neutrino2-pascal). It runs **[Fermion Neutrino-2](https://huggingface.co/FermionResearch/Neutrino-2)** (26.4B MoE) on an **RTX 3060 Laptop with 6 GB**, using the card's tensor cores. Nearly all of the engine is their work. This fork adds:
+
+- **An Ampere build** (`--target ampere`, `sm_86`): Michionlion's Blackwell tensor-core kernels, compiled for the RTX 30 series, with defaults that fit 6 GB.
+- **`--copy-draft`**: speculative decoding without the drafter model. It proposes text the conversation already contains, so it needs almost no VRAM.
+- **`--zig`**: builds on Windows without Visual Studio.
+
+## Measured on an RTX 3060 Laptop (6 GB, Windows 11)
+
+Q4 K/V, 32K context, `--copy-draft`. "Pascal build" is the same source family compiled for `sm_86` without tensor cores.
+
+| | Pascal build | Ampere build |
+|---|---|---|
+| Read a 24,380-token prompt | 31.1 s | **24.0 s** |
+| Write, short chat | 85 tok/s | **97 tok/s** |
+| Write code, short chat | 87 tok/s | **101 tok/s** |
+| Write after the 24,380-token prompt | **70 tok/s** | 57 tok/s |
+| VRAM | 4,933 MiB | 4,933 MiB |
+
+Checks on this card: chunked prefill matches token-by-token reading exactly (`test_parity --compare`, logits max difference 0). Greedy replies are identical with and without `--copy-draft` and the drafter on two test prompts. `tools/api_test.py` passes.
+
+**Only tested on one RTX 3060 Laptop under Windows 11.** Reports from other RTX 30 cards and from Linux are welcome.
+
+## Help wanted
+
+1. **Slower writing after long prompts.** The tensor-core build reads faster, but decodes about 20% slower than the Pascal build once the context is long (49 vs 61 tok/s without drafting). The one-token Q4 attention path is the first suspect.
+2. **Launch shapes.** Batch and block sizes in `src/n2_launch.h` come from the RTX 5070 Ti. Nobody has tuned them for `sm_86` yet.
+3. **Register spills.** `ptxas` reports two small ones for `sm_86`: `n2_gqa_batch_stage1_g2` and `n2_attn_q_batch`.
+4. **Other cards.** RTX 3050, 3060 12 GB, 3070 and up.
+
+Please include your GPU, driver, command line and the output of `--bench`, before and after. Kernel changes must keep `test_parity --compare` at zero difference.
+
+## Quick start (Windows, RTX 30)
+
+You need the NVIDIA driver, Python 3.10 or newer and the CUDA 12.9 compiler packages from [Building from Source](#building-from-source-windows--linux).
+
+```powershell
+.\.venv\Scripts\python -m pip install ziglang==0.17.1
+.\.venv\Scripts\python tools\build.py --target ampere --zig .venv\Lib\site-packages\ziglang\zig.exe
+.\build\ampere\neutrino2.exe --serve --kv q4 --ctx 32768 --copy-draft --cache-dir build\ampere\cache
+```
+
+Leave out `--zig` to build with Visual Studio instead. The model weights are not part of this repository. Download them from Fermion Research under the [model license](MODEL_LICENSE.md).
+
+---
+
+# Original README: Neutrino-2 Pascal (`sm_61`) — Standalone CUDA Engine for GTX 1060 6GB Mobile
 
 A zero-dependency native **Windows & Linux** CUDA inference engine for **[Fermion Neutrino-2](https://huggingface.co/FermionResearch/Neutrino-2)** (26.4B MoE looped architecture), written from scratch in C++20 + CUDA Driver API and heavily optimized for **NVIDIA GeForce GTX 1060 6GB Mobile** (`GP106`, Pascal `sm_61`, 192 GB/s GDDR5, 6,144 MiB VRAM) — and forward-compatible with all newer NVIDIA GPUs (GTX 10-series through RTX 50-series) via embedded `compute_61` PTX.
 
@@ -239,5 +286,5 @@ On Linux, slots using `--cache-dir` can reuse a [saved prefix from another slot]
 - `tools/chat_golden.py`, `src/test_chat_format.cpp` — template golden tests; `tools/tokenizer_golden.py`, `src/test_tokenizer.cpp` — tokenizer golden tests; `tools/api_test.py` — end-to-end server checks
 - `src/test_parity.cpp` — oracle parity and stage profile; `--compare --chunk 256,64` checks that chunked prefill is bit-identical to token-by-token
 - `src/test_quality.cpp` — [score fixed token IDs](tests/quality.md) one token at a time or from a chunked prompt
-- `tools/build.py` — builds the Pascal cubin and PTX by default, with native Blackwell and Polaris targets available
+- `tools/build.py` — builds the Pascal cubin and PTX by default, with native Ampere, Blackwell and Polaris targets available
 - `launchers/` — Double-click Windows `.bat` launchers
