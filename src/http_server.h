@@ -301,6 +301,7 @@ struct HttpServer {
     static constexpr int MAX_CLIENTS = 64;
     static constexpr int TIMEOUT_S = 30;        // a client that neither sends nor reads for this long is dropped
     std::atomic<int> clients{ 0 };
+    std::atomic<uint64_t> reply_tokens{ 0 };  // every reply since the start, for /health
     std::atomic<bool> stopping{ false };
     // The console/signal handler only sets a flag. The listening thread drains
     // clients and destroys the sessions on the thread that initialized CUDA.
@@ -463,7 +464,8 @@ struct HttpServer {
                        "{\"status\":\"ok\",\"model\":\"neutrino-2\",\"gpu\":" + json::quote(info.name) + "," + mem + ",\"kv_mode\":\"" +
                        kv_mode_name(eng.kv_mode) + "\",\"max_seq\":" + std::to_string(eng.max_seq) +
                        ",\"slots\":" + std::to_string(slots.size()) + ",\"busy_slots\":" + std::to_string(counts.active) +
-                       ",\"queued_requests\":" + std::to_string(counts.waiting) + "}");
+                       ",\"queued_requests\":" + std::to_string(counts.waiting) +
+                       ",\"reply_tokens_total\":" + std::to_string(reply_tokens.load()) + "}");
         } else if (method == "GET" && path == "/v1/models") {
             const std::string ctx = std::to_string(eng.max_seq);
             cs.respond("200 OK", "application/json",
@@ -519,6 +521,8 @@ struct HttpServer {
         if (const json::Value* so = req.find("stream_options")) include_usage = so->get_bool("include_usage", false);
         float temp = (float)req.get_number("temperature", defaults.temp);
         float top_p = (float)req.get_number("top_p", defaults.top_p);
+        if (!(temp >= 0 && temp <= 2)) { cs.error("400 Bad Request", "'temperature' must be between 0 and 2"); return; }
+        if (!(top_p >= 0 && top_p <= 1)) { cs.error("400 Bad Request", "'top_p' must be between 0 and 1"); return; }
         const int top_k = (int)std::clamp(req.get_number("top_k", defaults.top_k), 0.0, (double)Neutrino2Engine::VOCAB);
         const double rep_penalty = req.get_number("repetition_penalty", 1.05);
         if (!(rep_penalty >= 1 && rep_penalty <= 2)) { cs.error("400 Bad Request", "'repetition_penalty' must be between 1 and 2"); return; }
@@ -780,11 +784,12 @@ struct HttpServer {
             for (size_t i = prompt_ids.size() - 2; i < prompt_ids.size() && !rules.may_think; ++i)      // the reply's beginning is in the prompt
                 if (prompt_ids[i] == Neutrino2Tokenizer::MESSAGE_MODEL_ID || prompt_ids[i] == Neutrino2Tokenizer::CONTENT_TEXT_ID) rules.chosen(prompt_ids[i]);
             if (reasoning_budget >= 0) rules.limit_reasoning(reasoning_budget, max_tokens);
-            dec.try_gpu = !rules.active();
+            dec.try_gpu = !rules.active() || rules.free_text();
             dec.allowed = [&](uint32_t t) { return rules.allowed(t); };
             dec.chosen = [&](uint32_t t) {
                 rules.chosen(t);
                 dec.forced = rules.forced_token();
+                dec.try_gpu = !rules.active() || rules.free_text();
             };
         }
         auto last_sign = t0;
@@ -809,6 +814,7 @@ struct HttpServer {
         while (true) {
             if (cur_tok == Neutrino2Tokenizer::EOS_ID || (rules.must_call && !calls.empty() && cur_tok == Neutrino2Tokenizer::CONTENT_TEXT_ID)) { finish = "stop"; break; }
             ++generated;
+            ++reply_tokens;
             if (cur_tok < 199998) parser.text(tok.decode_token(cur_tok));
             else {
                 // A forced close can split a code point. Never join its unfinished bytes to another message.

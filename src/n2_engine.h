@@ -1227,10 +1227,12 @@ struct Neutrino2Engine {
         return POLARIS && tokens >= n2_launch::WideStart && (tokens > 4 * tile || (tokens - 1) % tile >= tile / 2);
     }
 
-    // At 512 tokens the wide projection tiles keep the 5070 Ti busy.
+    // On SM120, at 512 tokens the wide projection tiles keep the 5070 Ti busy.
     // Shorter chunks and the first partially filled wave above 512 favor smaller tiles.
     // K/V has fewer output rows, so it needs more tokens to fill the next wave.
+    // A 3060 has fewer SMs to fill: there 448 tokens read about 10% faster with the wide tiles.
     static bool wide_blackwell(int tokens, bool kv) {
+        if (AMPERE) return tokens >= 192;
         return BLACKWELL && (tokens == 512 || tokens >= (kv ? 896 : 576));
     }
 

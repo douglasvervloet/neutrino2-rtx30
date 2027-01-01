@@ -6,6 +6,7 @@ A fork of [neutrino2-pascal](https://github.com/jan-bures/neutrino2-pascal) by J
 - **A Q4-only attention kernel** (`n2_gqa_splitk_q4`): 41% faster decoding after a 24,380-token prompt (49 to 69 tok/s, no drafting) on the Ampere build, with identical output. The shared kernel also carried the Q8 path, so Q4 paid for 17,208 bytes of shared memory and 128 registers instead of 1,944 and 48.
 - **`--copy-draft`**: speculative decoding without the drafter model. It proposes text the conversation already contains, so it needs almost no VRAM.
 - **`--zig`**: builds on Windows without Visual Studio.
+- **GPU sampling with tools**: a request with `tools` draws its thoughts and plain text on the GPU, 3 to 5% faster with the same seed and the same reply. Tool calls still go through the CPU, which checks their JSON.
 
 ## Measured on an RTX 3060 Laptop (6 GB, Windows 11)
 
@@ -21,13 +22,28 @@ Q4 K/V, 32K context, `--copy-draft`. "Pascal build" is the same source family co
 
 Checks on this card: chunked prefill matches token-by-token reading exactly (`test_parity --compare`, logits max difference 0). Greedy replies are identical with and without `--copy-draft` and the drafter on two test prompts. `tools/api_test.py` passes.
 
+### Using the rest of the 6 GB
+
+Windows reports 5,130 of the 6,144 MiB as free, and the engine stops at 4,954. With nothing else on the card, `--vram-cap` reaches most of it. Measured on the same card, all of it in dedicated memory:
+
+| | Dedicated VRAM | New code, short chat | Recall test |
+|---|---|---|---|
+| `--ctx 32768 --copy-draft` | 5,205 MiB | 112 tok/s | |
+| `--ctx 32768 --vram-cap 5300 --draft <drafter>` | 5,393 MiB | **175 tok/s** | |
+| `--ctx 65536 --vram-cap 5700 --draft <drafter>` | 5,665 MiB | | 4 of 4 facts in 60,326 tokens, read in 83 s |
+| `--ctx 98304 --vram-cap 5700 --copy-draft` | 5,763 MiB | | 4 of 4 facts in 92,654 tokens, read in 136 s |
+
+Another program that needs the card, such as a video encoder, makes Windows move part of this to system memory. Writing then drops to 25-50 tok/s **and stays there until the engine restarts**.
+
 **Only tested on one RTX 3060 Laptop under Windows 11.** Reports from other RTX 30 cards and from Linux are welcome.
 
 ## Help wanted
 
-1. **Launch shapes.** Batch and block sizes in `src/n2_launch.h` come from the RTX 5070 Ti. Nobody has tuned them for `sm_86` yet.
+1. **Q4 attention in prefill.** It still uses the scalar loop. Only the Q8 path uses the tensor cores.
 2. **Register spills.** `ptxas` reports two small ones for `sm_86`: `n2_gqa_batch_stage1_g2` and `n2_attn_q_batch`.
 3. **Other cards.** RTX 3050, 3060 12 GB, 3070 and up.
+
+Other launch shapes (`o_warps` 8 and 12, `GateUpTiles` 2, `MoETokens` 32 and 48) gave nothing on the RTX 3060.
 
 Please include your GPU, driver, command line and the output of `--bench`, before and after. Kernel changes must keep `test_parity --compare` at zero difference.
 

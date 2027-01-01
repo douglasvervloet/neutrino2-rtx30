@@ -75,6 +75,8 @@ struct ReplyRules {
     bool has_tool(const std::string& name) const { return tools.count(name) > 0; }
     bool active_tools() const { return !tools.empty(); }
     bool active() const { return must_call || no_calls || answer || !tools.empty(); }
+    // Thoughts and plain text: nearly every token may come next, so the GPU can draw it and allowed() only checks the result.
+    bool free_text() const { return part == Part::Thinking || (part == Part::Text && !answer); }
 
     bool allowed(uint32_t t) const {
         if (reasoning_left >= 0) {

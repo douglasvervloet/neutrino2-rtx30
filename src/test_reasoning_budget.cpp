@@ -98,11 +98,15 @@ static void structured(const T& tok) {
     r.add_tool("f", nullptr);
     r.must_call = true;
     r.limit_reasoning(1, 128);
-    take(r, {model, think});
+    take(r, {model});
+    expect(!r.free_text(), "a header is not free text");
+    take(r, {think});
+    expect(r.free_text(), "a thought is free text, tools or not");
     expect(!r.allowed(text) && !r.allowed(tool), "no bypass of the required call");
     take(r, {'a', end_msg, model});
     expect(!r.allowed(text) && !r.allowed(think) && !r.allowed('g') && !r.allowed(eos), "required tool header");
     take(r, {'f', tool});
+    expect(!r.free_text(), "a call is not free text");
     expect(!r.allowed(end_msg) && !r.allowed('x'), "call requires a JSON object");
     for (char c : std::string(R"({"name":"f","args":{}})")) take(r, {(uint32_t)c});
     take(r, {end_msg, eos});
@@ -112,6 +116,7 @@ static void structured(const T& tok) {
     j.answer.emplace(&schema);
     j.limit_reasoning(1, 128);
     take(j, {model, think, 'x', end_msg, model, text});
+    expect(!j.free_text(), "an answer with a schema is not free text");
     expect(!j.allowed(end_msg) && !j.allowed('x') && !j.allowed(think), "answer still follows its schema");
     for (char c : std::string(R"({"x":1})")) take(j, {(uint32_t)c});
     take(j, {end_msg, eos});
