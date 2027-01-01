@@ -3,6 +3,7 @@
 A fork of [neutrino2-pascal](https://github.com/jan-bures/neutrino2-pascal) by Jan Bures, based on [Michionlion's branch](https://github.com/Michionlion/neutrino2-pascal). It runs **[Fermion Neutrino-2](https://huggingface.co/FermionResearch/Neutrino-2)** (26.4B MoE) on an **RTX 3060 Laptop with 6 GB**, using the card's tensor cores. Nearly all of the engine is their work. This fork adds:
 
 - **An Ampere build** (`--target ampere`, `sm_86`): Michionlion's Blackwell tensor-core kernels, compiled for the RTX 30 series, with defaults that fit 6 GB.
+- **A Q4-only attention kernel** (`n2_gqa_splitk_q4`): 41% faster decoding after a 24,380-token prompt (49 to 69 tok/s, no drafting) on the Ampere build, with identical output. The shared kernel also carried the Q8 path, so Q4 paid for 17,208 bytes of shared memory and 128 registers instead of 1,944 and 48.
 - **`--copy-draft`**: speculative decoding without the drafter model. It proposes text the conversation already contains, so it needs almost no VRAM.
 - **`--zig`**: builds on Windows without Visual Studio.
 
@@ -12,10 +13,10 @@ Q4 K/V, 32K context, `--copy-draft`. "Pascal build" is the same source family co
 
 | | Pascal build | Ampere build |
 |---|---|---|
-| Read a 24,380-token prompt | 31.1 s | **24.0 s** |
-| Write, short chat | 85 tok/s | **97 tok/s** |
+| Read a 24,380-token prompt | 31.1 s | **24.1 s** |
+| Write, short chat | 85 tok/s | **99 tok/s** |
 | Write code, short chat | 87 tok/s | **101 tok/s** |
-| Write after the 24,380-token prompt | **70 tok/s** | 57 tok/s |
+| Write after the 24,380-token prompt | 70 tok/s | **77 tok/s** |
 | VRAM | 4,933 MiB | 4,933 MiB |
 
 Checks on this card: chunked prefill matches token-by-token reading exactly (`test_parity --compare`, logits max difference 0). Greedy replies are identical with and without `--copy-draft` and the drafter on two test prompts. `tools/api_test.py` passes.
@@ -24,10 +25,9 @@ Checks on this card: chunked prefill matches token-by-token reading exactly (`te
 
 ## Help wanted
 
-1. **Slower writing after long prompts.** The tensor-core build reads faster, but decodes about 20% slower than the Pascal build once the context is long (49 vs 61 tok/s without drafting). The one-token Q4 attention path is the first suspect.
-2. **Launch shapes.** Batch and block sizes in `src/n2_launch.h` come from the RTX 5070 Ti. Nobody has tuned them for `sm_86` yet.
-3. **Register spills.** `ptxas` reports two small ones for `sm_86`: `n2_gqa_batch_stage1_g2` and `n2_attn_q_batch`.
-4. **Other cards.** RTX 3050, 3060 12 GB, 3070 and up.
+1. **Launch shapes.** Batch and block sizes in `src/n2_launch.h` come from the RTX 5070 Ti. Nobody has tuned them for `sm_86` yet.
+2. **Register spills.** `ptxas` reports two small ones for `sm_86`: `n2_gqa_batch_stage1_g2` and `n2_attn_q_batch`.
+3. **Other cards.** RTX 3050, 3060 12 GB, 3070 and up.
 
 Please include your GPU, driver, command line and the output of `--bench`, before and after. Kernel changes must keep `test_parity --compare` at zero difference.
 
