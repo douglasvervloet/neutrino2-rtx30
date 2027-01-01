@@ -814,7 +814,7 @@ struct HttpServer {
         while (true) {
             if (cur_tok == Neutrino2Tokenizer::EOS_ID || (rules.must_call && !calls.empty() && cur_tok == Neutrino2Tokenizer::CONTENT_TEXT_ID)) { finish = "stop"; break; }
             ++generated;
-            ++reply_tokens;
+            if (!dec.replay) ++reply_tokens;      // a resumed reply repeats its saved tokens at once
             if (cur_tok < 199998) parser.text(tok.decode_token(cur_tok));
             else {
                 // A forced close can split a code point. Never join its unfinished bytes to another message.

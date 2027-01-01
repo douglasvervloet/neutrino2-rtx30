@@ -6,7 +6,7 @@ A fork of [neutrino2-pascal](https://github.com/jan-bures/neutrino2-pascal) by J
 - **A Q4-only attention kernel** (`n2_gqa_splitk_q4`): 41% faster decoding after a 24,380-token prompt (49 to 69 tok/s, no drafting) on the Ampere build, with identical output. The shared kernel also carried the Q8 path, so Q4 paid for 17,208 bytes of shared memory and 128 registers instead of 1,944 and 48.
 - **`--copy-draft`**: speculative decoding without the drafter model. It proposes text the conversation already contains, so it needs almost no VRAM.
 - **`--zig`**: builds on Windows without Visual Studio.
-- **GPU sampling with tools**: a request with `tools` draws its thoughts and plain text on the GPU, 3 to 5% faster with the same seed and the same reply. Tool calls still go through the CPU, which checks their JSON.
+- **GPU sampling with tools**: a request with `tools` draws its thoughts and plain text on the GPU, 3 to 5% faster. Replies were identical with the same seed in our tests; they can differ when a token the rules forbid was among the candidates. Tool calls still go through the CPU, which checks their JSON.
 
 ## Measured on an RTX 3060 Laptop (6 GB, Windows 11)
 
